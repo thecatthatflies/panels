@@ -5,6 +5,6 @@ import Foundation
 enum TestMode {
     static let active: Bool = {
         let e = ProcessInfo.processInfo.environment
-        return e["PANELS_SELFTEST"] == "1" || e["PANELS_SNAPSHOTS"] != nil
+        return e["PANELS_SELFTEST"] == "1" || e["PANELS_SNAPSHOTS"] != nil || e["PANELS_BENCH"] != nil
     }()
 }

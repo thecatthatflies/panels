@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { PopoutManager.shared.restoreAll() }
         SelfTest.runIfRequested()
         SnapshotTool.runIfRequested()
+        Bench.runIfRequested()
         Appearance.shared.refreshSystem()
         appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
             DispatchQueue.main.async { Appearance.shared.refreshSystem() }
