@@ -88,7 +88,11 @@ struct RootView: View {
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .background(WindowConfigurator())
         .ignoresSafeArea()
-        .frame(minWidth: 760, minHeight: 500)
+        // Flexible on both ends so SwiftUI always reports this fixed minimum. With only a minimum, panel minimums
+        // leaked through and SwiftUI resized the window inside its own layout pass while ensureWindowFits did too;
+        // the two could loop until AppKit aborted ("needing another Update Constraints in Window pass").
+        // The real minimum is set from AppKit by ensureWindowFits.
+        .frame(minWidth: 760, maxWidth: .infinity, minHeight: 500, maxHeight: .infinity)
         .onChange(of: windowMin, initial: true) { _, need in applyWindowMin(need) }
         .animation(.smooth(duration: 0.5), value: locked)
         .animation(.snappy(duration: 0.22), value: ws.paletteOpen)

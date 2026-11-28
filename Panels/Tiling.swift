@@ -384,7 +384,15 @@ extension Workspace {
     /// Never call from inside a SwiftUI layout pass; RootView keeps an async backup for that path.
     func ensureWindowFits() {
         guard let w = WindowChrome.mainWindow else { return }
-        let need = windowMinSize
+        var need = windowMinSize
+        // AppKit keeps a titled window inside its screen. Asking for a larger minimum (a workspace sized on a big
+        // display, then the window lands on a smaller one) made AppKit shrink it, SwiftUI grow it back, and the
+        // loop aborted the app ("needing another Update Constraints in Window pass"). Cap at the real screen.
+        if let screen = (w.screen ?? NSScreen.main)?.visibleFrame.size {
+            let frameExtra = w.frame.size.height - w.contentRect(forFrameRect: w.frame).size.height
+            need.width = min(need.width, screen.width)
+            need.height = min(need.height, screen.height - frameExtra)
+        }
         if w.contentMinSize != need { w.contentMinSize = need }
         let size = w.contentRect(forFrameRect: w.frame).size
         if size.width < need.width - 0.5 || size.height < need.height - 0.5 {
