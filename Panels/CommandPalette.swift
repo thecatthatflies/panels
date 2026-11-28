@@ -115,13 +115,13 @@ struct CommandPalette: View {
         }
         out.append(PaletteItem(id: "equalize", title: "Even Out Sizes", subtitle: "Give every panel equal room",
                                symbol: "equal.square", keywords: "balance resize reset", shortcut: "Cmd Option =") { ws.equalize() })
-        for layout in TileLayout.allCases {
-            out.append(PaletteItem(id: "tile-\(layout.rawValue)", title: "Auto Tile: \(layout.label)", subtitle: layout.blurb,
-                                   symbol: layout.symbol, keywords: "tile arrange grid auto layout columns rows spiral main", shortcut: nil) { ws.setTiling(layout) })
+        for mode in LayoutMode.shown where mode != ws.space.mode {
+            out.append(PaletteItem(id: "mode-\(mode.rawValue)", title: "Layout Mode: \(mode.label)", subtitle: mode.blurb,
+                                   symbol: mode.symbol, keywords: "mode manual snap tile tiling auto arrange", shortcut: "Cmd Option \(mode.key)") { ws.setMode(mode) })
         }
-        if ws.space.tiling != nil {
-            out.append(PaletteItem(id: "tile-off", title: "Auto Tile: Off", subtitle: "Place panels yourself",
-                                   symbol: "hand.draw", keywords: "manual tiling off", shortcut: nil) { ws.setTiling(nil) })
+        for layout in TileLayout.allCases {
+            out.append(PaletteItem(id: "tile-\(layout.rawValue)", title: "Tile Layout: \(layout.label)", subtitle: layout.blurb,
+                                   symbol: layout.symbol, keywords: "tile arrange grid auto layout columns rows spiral main", shortcut: nil) { ws.setTiling(layout) })
         }
         for preset in LayoutPreset.allCases {
             out.append(PaletteItem(id: "layout-\(preset.rawValue)", title: "Layout: \(preset.label)", subtitle: "Rearrange the current space",

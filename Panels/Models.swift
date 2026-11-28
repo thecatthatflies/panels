@@ -413,8 +413,14 @@ final class Space: Identifiable, Codable {
     var symbol: String { didSet { Persistence.markDirty() } }
     var tint: AccentID { didSet { Persistence.markDirty() } }
     var themeID: String? { didSet { Persistence.markDirty() } }
-    /// nil means fully manual. Otherwise panels are rearranged automatically when they are added or removed.
+    /// nil means Manual or Snap (see `snap`). Otherwise Tile mode: panels are rearranged automatically when they are added or removed.
     var tiling: TileLayout? { didSet { Persistence.markDirty() } }
+    /// When not tiling: dividers and drops snap to clean fractions.
+    var snap = false { didSet { Persistence.markDirty() } }
+    /// Tile layout to return to when switching back to Tile mode.
+    @ObservationIgnored var lastTiling: TileLayout = .balanced
+
+    var mode: LayoutMode { tiling != nil ? .tile : (snap ? .snap : .manual) }
     @ObservationIgnored var tileSignature = ""
 
     init(name: String, root: Node, symbol: String = "square.grid.2x2", tint: AccentID = .theme, themeID: String? = nil) {
@@ -427,7 +433,7 @@ final class Space: Identifiable, Codable {
         focusedID = root.leaves().first?.panel?.id
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, root, focusedID, symbol, tint, themeID, tiling }
+    enum CodingKeys: String, CodingKey { case id, name, root, focusedID, symbol, tint, themeID, tiling, snap }
 
     required init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -439,6 +445,8 @@ final class Space: Identifiable, Codable {
         tint = (try? c.decode(AccentID.self, forKey: .tint)) ?? .theme
         themeID = try? c.decodeIfPresent(String.self, forKey: .themeID)
         tiling = try? c.decodeIfPresent(TileLayout.self, forKey: .tiling)
+        snap = (try? c.decodeIfPresent(Bool.self, forKey: .snap)) ?? false
+        if let t = tiling { lastTiling = t }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -451,6 +459,7 @@ final class Space: Identifiable, Codable {
         try c.encode(tint, forKey: .tint)
         try c.encodeIfPresent(themeID, forKey: .themeID)
         try c.encodeIfPresent(tiling, forKey: .tiling)
+        try c.encode(snap, forKey: .snap)
     }
 
     var panels: [Panel] { root.leaves().compactMap { $0.panel } }
@@ -665,6 +674,7 @@ final class Workspace {
             showNoRoom()
             return nil
         }
+        ensureWindowFits()
         focus(panel.id, grabFirstResponder: false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { Runtime.shared.makeFirstResponder(for: panel.id) }
         Persistence.markDirty()
@@ -676,12 +686,13 @@ final class Workspace {
         let s = space
         guard let target = s.root.leaf(for: panelID) else { return }
         let panel = Panel(kind: kind)
-        s.tiling = nil   // choosing a direction yourself means you want to place it
+        // in Tile mode the new panel joins the order right after the target and the engine places it
         withAnimation(Motion.layout) {
             insert(panel, beside: target, axis: axis, before: false, in: s)
             s.zoomedID = nil
         }
         if !fits(s) { removeWithoutUndo(panel.id, from: s); showNoRoom(); return }
+        ensureWindowFits()
         focus(panel.id, grabFirstResponder: false)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { Runtime.shared.makeFirstResponder(for: panel.id) }
         Persistence.markDirty()
@@ -697,6 +708,7 @@ final class Workspace {
             insert(copy, beside: target, axis: autoAxis(for: target), before: false, in: s)
         }
         if !fits(s) { removeWithoutUndo(copy.id, from: s); showNoRoom(); return }
+        ensureWindowFits()
         focus(copy.id, grabFirstResponder: false)
         Persistence.markDirty()
     }
@@ -767,6 +779,7 @@ final class Workspace {
         let s = space
         guard let srcLeaf = s.root.leaf(for: sourceID), let tgtLeaf = s.root.leaf(for: targetID),
               let src = srcLeaf.panel, let tgt = tgtLeaf.panel else { return }
+        let oldRoot = s.root.structureCopy(), oldTiling = s.tiling
         withAnimation(Motion.layout) {
             if zone == .center {
                 srcLeaf.panel = tgt
@@ -780,13 +793,21 @@ final class Workspace {
                     return
                 }
                 guard let newTarget = s.root.leaf(for: targetID) else { return }
-                s.tiling = nil   // docking to an edge is a manual placement
+                // in Tile mode this only changes the order (before or after the target); insert retiles
                 let axis: SplitAxis = (zone == .left || zone == .right) ? .horizontal : .vertical
                 let before = (zone == .left || zone == .top)
                 insert(src, beside: newTarget, axis: axis, before: before, in: s)
                 s.root.normalize()
             }
         }
+        if !fits(s) {
+            // docking here would push a panel under its minimum on this screen
+            s.root = oldRoot
+            s.tiling = oldTiling
+            showToast("No room to dock it there.")
+            return
+        }
+        ensureWindowFits()
         s.focusedID = sourceID
         Persistence.markDirty()
         Sound.play(.drop)
@@ -808,12 +829,13 @@ final class Workspace {
         withAnimation(Motion.layout) {
             if s.zoomedID != nil { s.zoomedID = nil } else { s.zoomedID = target }
         }
+        ensureWindowFits()   // leaving zoom needs the full workspace size again
     }
 
     func apply(_ preset: LayoutPreset) {
         let s = space
         let oldTiling = s.tiling
-        s.tiling = nil
+        s.tiling = nil   // a fixed layout is a manual arrangement; the toast below says so
         var pool = s.panels
         func build(_ shape: Shape) -> Node {
             switch shape {
@@ -840,11 +862,12 @@ final class Workspace {
         withAnimation(Motion.layout) {
             s.zoomedID = nil
         }
+        ensureWindowFits()
         if s.focusedID == nil || s.panels.first(where: { $0.id == s.focusedID }) == nil {
             s.focusedID = s.panels.first?.id
         }
         Persistence.markDirty()
-        showToast(preset.label)
+        showToast(oldTiling != nil ? "\(preset.label), now \(s.mode.label)" : preset.label)
     }
 
     // MARK: spaces
@@ -884,6 +907,7 @@ final class Workspace {
         guard id != activeSpaceID else { return }
         Sound.play(.swap)
         withAnimation(Motion.swap) { activeSpaceID = id }
+        ensureWindowFits()
         Persistence.markDirty()
         if let f = space.focusedID {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { Runtime.shared.makeFirstResponder(for: f) }

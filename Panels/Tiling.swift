@@ -1,5 +1,48 @@
 import SwiftUI
 
+/// How a workspace places panels. Shown in the top bar and changed only by the person, never as a side effect.
+enum LayoutMode: String, CaseIterable, Identifiable {
+    case manual, snap, tile
+
+    var id: String { rawValue }
+
+    /// Modes offered in the UI. Snap stays hidden until its snapping behavior ships.
+    static let shown: [LayoutMode] = [.manual, .tile]
+
+    /// Digit for Cmd Option N. Fixed per mode so shortcuts never move when a mode is shown or hidden.
+    var key: Int {
+        switch self {
+        case .manual: return 1
+        case .snap: return 2
+        case .tile: return 3
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .manual: return "Manual"
+        case .snap: return "Snap"
+        case .tile: return "Tile"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .manual: return "hand.draw"
+        case .snap: return "square.split.2x2"
+        case .tile: return "square.grid.2x2"
+        }
+    }
+
+    var blurb: String {
+        switch self {
+        case .manual: return "Place and size panels freely"
+        case .snap: return "Place panels yourself, sizes snap to clean fractions"
+        case .tile: return "Panels arrange themselves"
+        }
+    }
+}
+
 /// How a workspace arranges its panels by itself. A workspace with no layout (nil) is fully manual.
 enum TileLayout: String, Codable, CaseIterable, Identifiable {
     case balanced, main, columns, rows, spiral
@@ -149,15 +192,44 @@ enum TileEngine {
 
 extension Workspace {
     /// Turns auto tiling on with a layout (or off with nil) and arranges the current panels.
+    /// Switches the active workspace between Manual, Snap and Tile.
+    func setMode(_ mode: LayoutMode) {
+        let s = space
+        guard mode != s.mode else { return }
+        switch mode {
+        case .manual, .snap:
+            s.snap = mode == .snap
+            if s.tiling != nil {
+                s.tiling = nil
+                s.tileSignature = ""
+            }
+            Persistence.markDirty()
+            showToast(mode.label)
+        case .tile:
+            setTiling(s.lastTiling)
+        }
+    }
+
     func setTiling(_ layout: TileLayout?) {
         let s = space
+        let oldRoot = s.root.structureCopy(), oldTiling = s.tiling, oldSignature = s.tileSignature
         s.tiling = layout
         if layout == nil {
-            showToast("Auto tiling off")
+            showToast(s.mode.label)
         } else {
             s.zoomedID = nil
             retile(force: true)
-            showToast(layout!.label)
+            if !fits(s) {
+                // this arrangement would push a panel under its minimum on this screen
+                s.root = oldRoot
+                s.tiling = oldTiling
+                s.tileSignature = oldSignature
+                showToast("No room for \(layout!.label) with these panels.")
+                return
+            }
+            ensureWindowFits()
+            s.lastTiling = layout!
+            showToast("Tile: \(layout!.label)")
         }
         Persistence.markDirty()
     }
@@ -296,6 +368,28 @@ extension Workspace {
         let need = requiredContentSize(for: s)
         let have = maxContentSize
         return need.width <= have.width + 0.5 && need.height <= have.height + 0.5
+    }
+
+    /// Smallest content size the main window may have for the active workspace. Zoom and Lock In show one panel,
+    /// so they need less. Never clamped to the screen: minimums are hard, the window stays big instead.
+    var windowMinSize: CGSize {
+        let need = requiredContentSize(for: space)
+        let zoomed = space.zoomedID != nil || focusMode
+        let bar = focusMode ? 0 : WindowChrome.barHeight
+        return CGSize(width: zoomed ? 760 : max(760, need.width), height: zoomed ? 500 : max(500, need.height + bar))
+    }
+
+    /// Grows the main window right away (same run loop turn as the model change), so SwiftUI never lays out a
+    /// frame with panels under their minimum. Call after any change that can raise `windowMinSize`.
+    /// Never call from inside a SwiftUI layout pass; RootView keeps an async backup for that path.
+    func ensureWindowFits() {
+        guard let w = WindowChrome.mainWindow else { return }
+        let need = windowMinSize
+        if w.contentMinSize != need { w.contentMinSize = need }
+        let size = w.contentRect(forFrameRect: w.frame).size
+        if size.width < need.width - 0.5 || size.height < need.height - 0.5 {
+            w.setContentSize(NSSize(width: max(size.width, need.width), height: max(size.height, need.height)))
+        }
     }
 
     /// Takes a just added panel back out, without touching the undo stack.

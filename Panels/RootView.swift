@@ -6,24 +6,12 @@ struct RootView: View {
     private let appearance = Appearance.shared
 
     /// The window never shrinks below what the panels in the active workspace need.
-    private var windowMin: CGSize {
-        let need = ws.requiredContentSize(for: ws.space)
-        let zoomed = ws.space.zoomedID != nil || ws.focusMode
-        let bar = ws.focusMode ? 0 : WindowChrome.barHeight
-        return CGSize(width: zoomed ? 760 : max(760, need.width), height: zoomed ? 500 : max(500, need.height + bar))
-    }
+    private var windowMin: CGSize { ws.windowMinSize }
 
-    /// Sets the window's minimum from AppKit, after layout. Doing it through a SwiftUI min frame made SwiftUI
-    /// resize the window during its own layout pass, which could loop and abort.
+    /// Backup for changes that did not call `Workspace.ensureWindowFits` themselves. Async: doing it through a
+    /// SwiftUI min frame made SwiftUI resize the window during its own layout pass, which could loop and abort.
     private func applyWindowMin(_ need: CGSize) {
-        DispatchQueue.main.async {
-            guard let w = WindowChrome.mainWindow else { return }
-            if w.contentMinSize != need { w.contentMinSize = need }
-            let size = w.contentRect(forFrameRect: w.frame).size
-            if size.width < need.width - 0.5 || size.height < need.height - 0.5 {
-                w.setContentSize(NSSize(width: max(size.width, need.width), height: max(size.height, need.height)))
-            }
-        }
+        DispatchQueue.main.async { ws.ensureWindowFits() }
     }
 
     var body: some View {

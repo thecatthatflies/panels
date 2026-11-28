@@ -322,7 +322,7 @@ final class TimerModel {
         }
         remaining = total
         touch(.adjust)
-        Sound.play(.tick)
+        // no sound: the ring drag and scroll wheel call this many times a second (owner found the ticks grating)
     }
 
     func set(minutes: Int) {
@@ -334,7 +334,7 @@ final class TimerModel {
         }
         remaining = total
         touch(.adjust)
-        Sound.play(.tick)
+        // no sound: the ring drag and scroll wheel call this many times a second (owner found the ticks grating)
     }
 
     private func tick() {

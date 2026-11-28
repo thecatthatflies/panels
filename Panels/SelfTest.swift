@@ -246,7 +246,7 @@ enum SelfTest {
         ws.apply(.writerTerminal)
         check("second preset keeps tree valid", treeOK(ws))
         ws.move(a.id, onto: b.id, zone: .left)
-        check("drag move keeps tree valid", treeOK(ws))
+        check("drag move keeps tree valid", treeOK(ws) && ws.space.panels.contains { $0.id == a.id })
         ws.move(a.id, onto: b.id, zone: .center)
         check("swap keeps tree valid", treeOK(ws))
         ws.newSpace()
@@ -325,6 +325,10 @@ enum SelfTest {
         let spec = store.add(from: .granite, name: "SelfTest")
         appearance.select(themeID: spec.id)
         check("custom theme can be selected", appearance.theme.id == spec.id && appearance.allThemes.contains { $0.id == spec.id })
+        store.rename(spec.id, to: "  Renamed  ")
+        check("custom theme rename shows everywhere", appearance.theme.name == "Renamed" && appearance.allThemes.contains { $0.name == "Renamed" })
+        store.rename(spec.id, to: "   ")
+        check("blank theme rename is ignored", store.customs.first { $0.id == spec.id }?.name == "Renamed")
         let ws = Workspace.shared
         ws.space.themeID = spec.id
         store.remove(spec.id)
@@ -654,8 +658,28 @@ enum SelfTest {
         check("keyboard resize stops at the panel minimum", CGFloat(rw[0] / rs) * rTotal >= rMin - 1, "\(CGFloat(rw[0] / rs) * rTotal) vs \(rMin)")
 
         let edgeTarget = ws.space.panels[2]
-        ws.move(ws.space.panels[0].id, onto: edgeTarget.id, zone: .right)
-        check("docking to an edge switches auto tiling off", ws.space.tiling == nil && treeOK(ws))
+        let mover = ws.space.panels[0].id
+        ws.move(mover, onto: edgeTarget.id, zone: .right)
+        let reordered = ws.space.panels.map(\.id)
+        check("dropping on an edge in Tile mode keeps tiling and reorders",
+              ws.space.tiling == .columns && treeOK(ws) && reordered.firstIndex(of: mover) == reordered.firstIndex(of: edgeTarget.id)! + 1, "\(String(describing: ws.space.tiling))")
+        ws.split(edgeTarget.id, axis: .vertical, kind: .note)
+        check("split in Tile mode keeps tiling", ws.space.tiling == .columns && treeOK(ws))
+
+        // modes: switching is explicit, Snap remembers, Tile returns to the last layout
+        ws.setMode(.snap)
+        check("switching to Snap leaves Tile", ws.space.mode == .snap && ws.space.tiling == nil && treeOK(ws))
+        ws.setMode(.tile)
+        check("switching back to Tile restores the last layout", ws.space.mode == .tile && ws.space.tiling == .columns)
+        ws.setMode(.manual)
+        check("Manual mode has neither snap nor tiling", ws.space.mode == .manual && !ws.space.snap)
+        ws.setMode(.tile)
+        ws.apply(.sideBySide)
+        check("a fixed preset leaves Tile with a visible note", ws.space.mode == .manual && ws.toast?.contains("now Manual") == true, "\(String(describing: ws.toast))")
+        ws.setMode(.snap)
+        ws.duplicateSpace(ws.space.id)
+        check("duplicating a workspace keeps its mode", ws.space.mode == .snap)
+        check("Snap stays hidden until it snaps", !LayoutMode.shown.contains(.snap) && LayoutMode.tile.key == 3)
 
         let space = Space(name: "T", root: Node(panel: Panel(kind: .note)))
         space.tiling = .spiral
@@ -666,6 +690,11 @@ enum SelfTest {
         obj.removeValue(forKey: "tiling")
         let legacy = try! JSONDecoder().decode(Space.self, from: JSONSerialization.data(withJSONObject: obj))
         check("old workspaces without a tiling field stay manual", legacy.tiling == nil)
+        let snapSpace = Space(name: "S", root: Node(panel: Panel(kind: .note)))
+        snapSpace.snap = true
+        let snapBack = try! JSONDecoder().decode(Space.self, from: JSONEncoder().encode(snapSpace))
+        check("Snap mode survives save and load", snapBack.mode == .snap)
+        check("old workspaces without a snap field load as Manual", legacy.mode == .manual)
     }
 
     @MainActor
@@ -726,6 +755,33 @@ enum SelfTest {
         ws.maxContentOverride = CGSize(width: 700, height: 500)
         ws.apply(.quad)
         check("a preset that cannot fit is refused and nothing changes", ws.space.panels.map(\.id) == beforeIDs && treeOK(ws) && ws.space.tiling == .balanced)
+
+        // tall narrow screen: three notes stacked fit, side by side they do not
+        ws.newSpace()
+        ws.maxContentOverride = CGSize(width: 600, height: 1100)
+        ws.setTiling(.rows)
+        ws.addPanel(.note); ws.addPanel(.note)
+        let stacked = ws.space.panels.map(\.id)
+        check("three stacked notes fit a tall narrow screen", stacked.count == 3 && ws.fits(ws.space) && ws.space.tiling == .rows)
+        ws.setMode(.manual)   // in Tile mode a drop only reorders, so test the refusal on a manual layout
+        ws.move(stacked[2], onto: stacked[0], zone: .right)
+        check("a drop that would push panels under their minimum is refused", ws.space.panels.map(\.id) == stacked && ws.space.mode == .manual && treeOK(ws) && ws.fits(ws.space))
+        ws.setTiling(.columns)
+        check("a tiling layout that cannot fit is refused", ws.space.mode == .manual && ws.space.panels.map(\.id) == stacked && treeOK(ws))
+        check("window minimum is never clamped to the screen", ws.windowMinSize.height >= ws.requiredContentSize(for: ws.space).height)
+
+        // pop-outs keep the panel minimum, and docking back refuses when there is no room
+        ws.popOut(stacked[2])
+        let win = NSApp.windows.compactMap { $0 as? PopoutWindow }.first { $0.panelID == stacked[2] }
+        let noteMin = PanelSize.minimum(for: .note)
+        check("pop-out window minimum is the panel minimum", win.map { $0.contentMinSize.width >= noteMin.width && $0.contentMinSize.height >= noteMin.height } ?? false,
+              "\(String(describing: win?.contentMinSize))")
+        ws.maxContentOverride = CGSize(width: 600, height: 700)
+        ws.dock(stacked[2])
+        check("docking a pop-out with no room keeps it popped out", ws.popout(for: stacked[2]) != nil && ws.space.panels.count == 2 && treeOK(ws))
+        ws.maxContentOverride = CGSize(width: 1400, height: 1100)
+        ws.dock(stacked[2])
+        check("docking works again once there is room", ws.popout(for: stacked[2]) == nil && ws.space.panels.count == 3 && treeOK(ws))
         ws.maxContentOverride = screen
     }
 
@@ -868,7 +924,7 @@ enum SelfTest {
         let squeezed = SplitFit.sizes(weights: [9, 1], mins: [100, 200], total: 600)
         check("split fit lifts a small child to its minimum", squeezed[1] == 200 && abs(squeezed.reduce(0, +) - 600) < 0.01, "\(squeezed)")
         let cramped = SplitFit.sizes(weights: [1, 1], mins: [400, 400], total: 600)
-        check("split fit degrades evenly when minimums cannot fit", abs(cramped.reduce(0, +) - 600) < 0.01 && cramped[0] == cramped[1])
+        check("split fit never squeezes under minimums, it overflows instead", cramped == [400, 400], "\(cramped)")
     }
 
     @MainActor

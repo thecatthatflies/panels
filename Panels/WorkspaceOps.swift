@@ -13,6 +13,12 @@ extension Node {
         }
         return Node(axis: axis, children: children.map { $0.deepCopy() }, weights: weights)
     }
+
+    /// Copy of the tree shape that keeps the same panels (ids, live sessions). Used to roll back a refused change.
+    func structureCopy() -> Node {
+        if let p = panel { return Node(panel: p) }
+        return Node(axis: axis, children: children.map { $0.structureCopy() }, weights: weights)
+    }
 }
 
 // MARK: - Templates
@@ -168,6 +174,7 @@ extension Workspace {
             focusMode = false
             space.zoomedID = preFocusZoom
         }
+        ensureWindowFits()
         WindowChrome.refresh(animated: true)
         WindowChrome.setTrafficLights(hidden: false)
         Sound.play(.lockOut)
@@ -188,6 +195,9 @@ extension Workspace {
     func duplicateSpace(_ id: UUID) {
         guard let src = spaces.first(where: { $0.id == id }) else { return }
         let copy = Space(name: src.name + " copy", root: src.root.deepCopy(), symbol: src.symbol, tint: src.tint, themeID: src.themeID)
+        copy.tiling = src.tiling
+        copy.snap = src.snap
+        copy.lastTiling = src.lastTiling
         guard let idx = spaces.firstIndex(where: { $0.id == id }) else { return }
         withAnimation(Motion.swap) {
             spaces.insert(copy, at: idx + 1)
@@ -363,6 +373,7 @@ extension Workspace {
                 showNoRoom()
                 return
             }
+            ensureWindowFits()
             target.focusedID = panel.id
             Sound.play(.open)
             showToast("Reopened \(panel.title)")

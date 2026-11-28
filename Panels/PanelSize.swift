@@ -90,13 +90,14 @@ enum SplitFit {
     }
 
     /// Turns weights into pixel sizes that add up to `total` while keeping each at or above its minimum.
-    /// If the minimums cannot all fit, they are scaled down evenly (the best we can do without collapsing).
+    /// If the minimums cannot all fit, every child gets exactly its minimum and the sizes overflow `total`:
+    /// minimums are hard, so the overflow is clipped rather than squeezing panels (the window grows to fit).
     static func sizes(weights: [Double], mins: [CGFloat], total: CGFloat) -> [CGFloat] {
         let sum = max(weights.reduce(0, +), 0.0001)
         var out = weights.map { total * CGFloat($0 / sum) }
         let minSum = mins.reduce(0, +)
         if minSum >= total {
-            return mins.map { total * $0 / max(minSum, 1) }
+            return mins
         }
         var pinned = Array(repeating: false, count: out.count)
         for _ in 0..<out.count {

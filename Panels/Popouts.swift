@@ -66,8 +66,6 @@ extension Workspace {
     /// Returns a popped-out panel to the current workspace.
     func dock(_ panelID: UUID) {
         guard let po = popout(for: panelID) else { return }
-        PopoutManager.shared.closeWindow(panelID)
-        popouts.removeAll { $0.panel.id == panelID }
         let s = space
         withAnimation(Motion.layout) {
             if s.root.isEmpty {
@@ -76,6 +74,22 @@ extension Workspace {
                 insert(po.panel, beside: last, axis: .horizontal, before: false, in: s)
             }
         }
+        if !fits(s) {
+            // keep it in its own window rather than squeeze the workspace; detach without releasing the session
+            if let leaf = s.root.leaf(for: panelID), let (parent, i) = s.root.parent(of: leaf) {
+                parent.children.remove(at: i)
+                parent.weights.remove(at: i)
+                s.root.normalize()
+            } else if s.root.leaf(for: panelID) != nil {
+                s.root = Node.empty()
+            }
+            retile(s, force: true)
+            showNoRoom()
+            return
+        }
+        PopoutManager.shared.closeWindow(panelID)
+        popouts.removeAll { $0.panel.id == panelID }
+        ensureWindowFits()
         s.focusedID = po.panel.id
         Persistence.markDirty()
         Sound.play(.drop)
@@ -116,7 +130,12 @@ final class PopoutWindow: NSPanel {
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
-        minSize = NSSize(width: 240, height: 170)
+        // pop-outs honor the same hard minimum as panels in the main window
+        let kind = Workspace.shared.popout(for: panelID)?.panel.kind ?? .timer
+        contentMinSize = PanelSize.minimum(for: kind)
+        if frame.width < contentMinSize.width || frame.height < contentMinSize.height {
+            setContentSize(NSSize(width: max(frame.width, contentMinSize.width), height: max(frame.height, contentMinSize.height)))
+        }
         for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { standardWindowButton(b)?.isHidden = true }
     }
 }

@@ -125,14 +125,20 @@ struct PanelsCommands: Commands {
             Button("Actual Size") { ws.resetSize() }
                 .keyboardShortcut("0", modifiers: .command)
             Divider()
-            Menu("Auto Tile") {
+            Menu("Layout Mode") {
+                ForEach(LayoutMode.shown) { mode in
+                    Button { ws.setMode(mode) } label: {
+                        if ws.space.mode == mode { Label(mode.label, systemImage: "checkmark") } else { Label(mode.label, systemImage: mode.symbol) }
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(mode.key)")), modifiers: [.command, .option])
+                }
+            }
+            Menu("Tile Layout") {
                 ForEach(TileLayout.allCases) { layout in
                     Button { ws.setTiling(layout) } label: {
                         if ws.space.tiling == layout { Label(layout.label, systemImage: "checkmark") } else { Label(layout.label, systemImage: layout.symbol) }
                     }
                 }
-                Divider()
-                Button("Off") { ws.setTiling(nil) }.disabled(ws.space.tiling == nil)
             }
             Menu("Layout") {
                 ForEach(LayoutPreset.allCases) { preset in

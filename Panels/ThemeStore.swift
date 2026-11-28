@@ -89,6 +89,13 @@ final class ThemeStore {
         return spec
     }
 
+    /// Renames a custom theme. Blank names are ignored so a theme never ends up without one.
+    func rename(_ id: String, to name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let i = index(of: id), customs[i].name != clean else { return }
+        customs[i].name = clean
+    }
+
     func remove(_ id: String) {
         customs.removeAll { $0.id == id }
         let a = Appearance.shared
@@ -139,6 +146,9 @@ struct ThemesSettings: View {
     private let store = ThemeStore.shared
     private let appearance = Appearance.shared
     @State private var selected: String?
+    @State private var renaming: String?
+    @State private var draftName = ""
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         HStack(spacing: 0) {
@@ -210,7 +220,18 @@ struct ThemesSettings: View {
         let active = appearance.theme.id == t.id
         return HStack(spacing: 10) {
             ThemeSwatch(theme: t).frame(width: 34, height: 24)
-            Text(t.name).font(Typo.ui(13, bold: on)).foregroundStyle(theme.textC).lineLimit(1)
+            if renaming == t.id {
+                TextField("Name", text: $draftName)
+                    .textFieldStyle(.plain)
+                    .font(Typo.ui(13, bold: true))
+                    .foregroundStyle(theme.textC)
+                    .focused($nameFocused)
+                    .onSubmit { finishRename() }
+                    .onExitCommand { renaming = nil }
+                    .onChange(of: nameFocused) { _, f in if !f { finishRename() } }
+            } else {
+                Text(t.name).font(Typo.ui(13, bold: on)).foregroundStyle(theme.textC).lineLimit(1)
+            }
             Spacer()
             if active { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(theme.accentC) }
         }
@@ -218,6 +239,38 @@ struct ThemesSettings: View {
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(on ? theme.hover : .clear))
         .contentShape(Rectangle())
         .onTapGesture { withAnimation(Motion.quick) { selected = t.id } }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { if custom { startRename(t) } })
+        .contextMenu {
+            Button { appearance.select(themeID: t.id) } label: { Label("Use This Theme", systemImage: "checkmark.circle") }
+            if custom {
+                Button { startRename(t) } label: { Label("Rename", systemImage: "pencil") }
+            }
+            Button {
+                let s = store.add(from: t)
+                selected = s.id
+            } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+            if custom, let spec = store.customs.first(where: { $0.id == t.id }) {
+                Button { store.exportTheme(spec) } label: { Label("Export", systemImage: "square.and.arrow.up") }
+                Divider()
+                Button(role: .destructive) {
+                    if selected == t.id { selected = Theme.all.first?.id }
+                    store.remove(t.id)
+                } label: { Label("Delete", systemImage: "trash") }
+            }
+        }
+    }
+
+    private func startRename(_ t: Theme) {
+        selected = t.id
+        draftName = t.name
+        renaming = t.id
+        DispatchQueue.main.async { nameFocused = true }
+    }
+
+    private func finishRename() {
+        guard let id = renaming else { return }
+        store.rename(id, to: draftName)
+        renaming = nil
     }
 
     private func builtInDetail(_ t: Theme) -> some View {

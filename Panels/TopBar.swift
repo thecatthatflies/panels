@@ -178,14 +178,21 @@ struct TopBar: View {
 
     private var rightCluster: some View {
         HStack(spacing: 2) {
+            ModeSwitcher()
             IconMenu(symbol: "rectangle.3.group", help: "Layouts") {
-                Section("Auto Tile") {
+                Section("Mode") {
+                    ForEach(LayoutMode.shown) { mode in
+                        Button { ws.setMode(mode) } label: {
+                            if ws.space.mode == mode { Label(mode.label, systemImage: "checkmark") } else { Label(mode.label, systemImage: mode.symbol) }
+                        }
+                    }
+                }
+                Section("Tile Layout") {
                     ForEach(TileLayout.allCases) { layout in
                         Button { ws.setTiling(layout) } label: {
                             if ws.space.tiling == layout { Label(layout.label, systemImage: "checkmark") } else { Label(layout.label, systemImage: layout.symbol) }
                         }
                     }
-                    if ws.space.tiling != nil { Button { ws.setTiling(nil) } label: { Label("Turn Off", systemImage: "hand.draw") } }
                 }
                 Section("Fixed Layouts") {
                 ForEach(LayoutPreset.allCases) { preset in
@@ -219,6 +226,14 @@ struct TopBar: View {
                     Button { withAnimation(.snappy(duration: 0.3)) { appearance.select(themeID: t.id) } } label: {
                         if appearance.isSelected(themeID: t.id) { Label(t.name, systemImage: "checkmark") } else { Text(t.name) }
                     }
+                }
+                if let spec = ThemeStore.shared.customs.first(where: { $0.id == appearance.theme.id }) {
+                    Divider()
+                    Button {
+                        if let name = Prompt.text(title: "Rename Theme", message: "Choose a new name.", defaultValue: spec.name) {
+                            ThemeStore.shared.rename(spec.id, to: name)
+                        }
+                    } label: { Label("Rename \(spec.name)", systemImage: "pencil") }
                 }
             }
 
@@ -257,4 +272,35 @@ enum WorkspaceSymbols {
         "airplane", "car", "bicycle", "map", "mountain.2", "tent",
         "cup.and.saucer", "fork.knife", "dumbbell", "figure.run", "pawprint", "atom"
     ]
+}
+
+// MARK: - Layout mode switcher
+
+/// Three segment control that always shows how the active workspace places panels.
+struct ModeSwitcher: View {
+    @Environment(\.theme) private var theme
+    private let ws = Workspace.shared
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(LayoutMode.shown) { mode in
+                let on = ws.space.mode == mode
+                Button { withAnimation(Motion.quick) { ws.setMode(mode) } } label: {
+                    Image(systemName: mode.symbol)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(on ? theme.accentC : theme.mutedC)
+                        .frame(width: 24, height: 20)
+                        .background(Capsule().fill(on ? theme.hover : .clear))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressStyle())
+                .help("\(mode.label): \(mode.blurb) (Cmd Option \(mode.key))")
+                .accessibilityLabel("\(mode.label) mode")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Capsule().strokeBorder(theme.hairlineStrong, lineWidth: 1))
+        .padding(.trailing, 4)
+    }
 }
