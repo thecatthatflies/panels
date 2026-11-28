@@ -579,6 +579,11 @@ struct PanelSettingsView: View {
             ToggleRow(label: "Show address bar", isOn: $panel.settings.showAddressBar, tint: accent)
             ToggleRow(label: "Request mobile sites", isOn: $panel.settings.mobileUA, tint: accent)
         }
+        SettingsSection(title: "YouTube") {
+            ToggleRow(label: "Video only", isOn: $panel.settings.ytVideoOnly, tint: accent)
+            ToggleRow(label: "Skip and hide ads", isOn: $panel.settings.ytBlockAds, tint: accent)
+            ToggleRow(label: "Skip sponsors (SponsorBlock)", isOn: $panel.settings.ytSkipSponsors, tint: accent)
+        }
         SettingsSection(title: "Web apps") {
             ForEach(WebPreset.all) { preset in
                 Button {

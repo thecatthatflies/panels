@@ -155,6 +155,10 @@ struct PanelSettings: Codable, Equatable {
     var customCSS: String = ""
     var forceDark: Bool = false
     var blockTrackers: Bool = false
+    /// YouTube focus tools; they only act on YouTube pages.
+    var ytBlockAds: Bool = true
+    var ytSkipSponsors: Bool = true
+    var ytVideoOnly: Bool = false
     var appMode: Bool = false
     var isolatedSession: Bool = false
     var refreshMinutes: Int = 0
@@ -167,7 +171,7 @@ struct PanelSettings: Codable, Equatable {
     var timerSound: Bool = true
 
     enum CodingKeys: String, CodingKey {
-        case accent, surface, padding, font, fontFamily, fontSize, lineHeight, measure, wrap, richStyling, spellcheck, showStats, noteMode, typewriter, dimParagraphs, autoTitle, paragraphSpacing, headingScale, codeScale, termFontSize, cursor, shell, termOpacity, termFont, termLineHeight, startDirectory, startCommand, optionAsMeta, cursorBlink, noteCaret, caretWidth, noteCaretBlink, caretSmooth, textAlign, showToolbar, hideMarks, scrollbackLines, zoom, mobileUA, showAddressBar, customCSS, forceDark, blockTrackers, appMode, isolatedSession, refreshMinutes, siteID, hideDone, focusMinutes, breakMinutes, longBreakMinutes, sessionsBeforeLong, timerSound
+        case accent, surface, padding, font, fontFamily, fontSize, lineHeight, measure, wrap, richStyling, spellcheck, showStats, noteMode, typewriter, dimParagraphs, autoTitle, paragraphSpacing, headingScale, codeScale, termFontSize, cursor, shell, termOpacity, termFont, termLineHeight, startDirectory, startCommand, optionAsMeta, cursorBlink, noteCaret, caretWidth, noteCaretBlink, caretSmooth, textAlign, showToolbar, hideMarks, scrollbackLines, zoom, mobileUA, showAddressBar, customCSS, forceDark, blockTrackers, ytBlockAds, ytSkipSponsors, ytVideoOnly, appMode, isolatedSession, refreshMinutes, siteID, hideDone, focusMinutes, breakMinutes, longBreakMinutes, sessionsBeforeLong, timerSound
     }
 
     init() {}
@@ -220,6 +224,9 @@ struct PanelSettings: Codable, Equatable {
         customCSS = v(.customCSS, customCSS)
         forceDark = v(.forceDark, forceDark)
         blockTrackers = v(.blockTrackers, blockTrackers)
+        ytBlockAds = v(.ytBlockAds, ytBlockAds)
+        ytSkipSponsors = v(.ytSkipSponsors, ytSkipSponsors)
+        ytVideoOnly = v(.ytVideoOnly, ytVideoOnly)
         appMode = v(.appMode, appMode)
         isolatedSession = v(.isolatedSession, isolatedSession)
         refreshMinutes = v(.refreshMinutes, refreshMinutes)
@@ -252,6 +259,9 @@ final class Panel: Identifiable, Codable {
     var text: String { didSet { Persistence.markDirty() } }
     var url: String { didSet { Persistence.markDirty() } }
     var tasks: [TaskItem] { didSet { Persistence.markDirty() } }
+    /// Where the video in a web panel was, as "videoID@seconds", so it resumes there after a relaunch.
+    /// Not observed: it changes every few seconds while a video plays and nothing on screen shows it.
+    @ObservationIgnored var videoResume: String? { didSet { Persistence.markDirty() } }
 
     init(kind: PanelKind, title: String? = nil, text: String = "", url: String = "", tasks: [TaskItem] = [],
          settings: PanelSettings = PanelSettings()) {
@@ -268,7 +278,7 @@ final class Panel: Identifiable, Codable {
         self.settings = st
     }
 
-    enum CodingKeys: String, CodingKey { case id, kind, title, settings, text, url, tasks }
+    enum CodingKeys: String, CodingKey { case id, kind, title, settings, text, url, tasks, videoResume }
 
     required init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -280,6 +290,7 @@ final class Panel: Identifiable, Codable {
         text = (try? c.decode(String.self, forKey: .text)) ?? ""
         url = (try? c.decode(String.self, forKey: .url)) ?? ""
         tasks = (try? c.decode([TaskItem].self, forKey: .tasks)) ?? []
+        videoResume = try? c.decodeIfPresent(String.self, forKey: .videoResume)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -291,6 +302,7 @@ final class Panel: Identifiable, Codable {
         try c.encode(text, forKey: .text)
         try c.encode(url, forKey: .url)
         try c.encode(tasks, forKey: .tasks)
+        try c.encodeIfPresent(videoResume, forKey: .videoResume)
     }
 }
 

@@ -108,6 +108,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     @ObservationIgnored private var homeHost: String?
     @ObservationIgnored private var refreshTimer: Timer?
     @ObservationIgnored private var appliedCSS: String?
+    @ObservationIgnored private var appliedYT: YouTubeFocus.Config?
     @ObservationIgnored private var appliedBlock: Bool?
     @ObservationIgnored private var ruleList: WKContentRuleList?
 
@@ -163,12 +164,18 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
             webView.observe(\.canGoForward, options: [.new]) { [weak self] v, _ in self?.canGoForward = v.canGoForward },
             webView.observe(\.isLoading, options: [.new]) { [weak self] v, _ in self?.isLoading = v.isLoading },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] v, _ in self?.progress = v.estimatedProgress },
-            webView.observe(\.title, options: [.new]) { [weak self] v, _ in self?.pageTitle = v.title ?? "" }
+            webView.observe(\.title, options: [.new]) { [weak self] v, _ in self?.pageTitle = v.title ?? "" },
+            // in-page navigation (YouTube, most web apps) changes the address without a new page load
+            webView.observe(\.url, options: [.new]) { [weak self] _, _ in self?.syncURL() }
         ]
+        YouTubeBridge.shared.install(on: config.userContentController, for: self)
 
         applyTweaks(settings: panel.settings)
-        if configuration == nil, !panel.url.isEmpty { load(panel.url) }
+        if configuration == nil, !panel.url.isEmpty { load(resumeURL(panel)) }
     }
+
+    /// The saved address, with the video's start time added when it was left part way through.
+    private func resumeURL(_ panel: Panel) -> String { YouTubeFocus.resumeURL(panel.url, resume: panel.videoResume) }
 
     deinit { refreshTimer?.invalidate() }
 
@@ -197,17 +204,31 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
 
     private func applyTweaks(settings: PanelSettings) {
         let css = (settings.forceDark ? Self.darkCSS : "") + "\n" + settings.customCSS
-        if css != appliedCSS {
+        let yt = YouTubeFocus.Config(settings)
+        if css != appliedCSS || yt != appliedYT {
+            let cssChanged = css != appliedCSS
             appliedCSS = css
+            appliedYT = yt
             let ucc = webView.configuration.userContentController
             ucc.removeAllUserScripts()
+            if TestMode.active {
+                // anything a test plays on purpose stays muted, in every frame
+                let mute = "document.addEventListener('play', function (e) { e.target.muted = true; }, true);"
+                ucc.addUserScript(WKUserScript(source: mute, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+            }
             let trimmed = css.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 let js = Self.styleScript(css: css)
                 ucc.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-                webView.evaluateJavaScript(js, completionHandler: nil)
-            } else {
+                if cssChanged { webView.evaluateJavaScript(js, completionHandler: nil) }
+            } else if cssChanged {
                 webView.evaluateJavaScript("var e=document.getElementById('panels-css'); if(e){e.remove();}", completionHandler: nil)
+            }
+            // YouTube tools live in their own script world; the script ignores every other site
+            let ytJS = YouTubeFocus.script(yt)
+            ucc.addUserScript(WKUserScript(source: ytJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+            if YouTubeFocus.isYouTube(webView.url?.host) {
+                webView.evaluateJavaScript(ytJS, in: nil, in: .defaultClient, completionHandler: nil)
             }
         }
         if settings.blockTrackers != appliedBlock {
@@ -362,6 +383,8 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     }
 
     private func syncURL() {
+        let yt = YouTubeFocus.isYouTube(webView.url?.host)
+        if onYouTube != yt { onYouTube = yt }
         if let u = webView.url?.absoluteString, panel?.url != u { panel?.url = u }
         if homeHost == nil { homeHost = webView.url?.host }
     }
@@ -439,6 +462,34 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+
+    // MARK: YouTube
+
+    /// Observed, so the address bar shows the YouTube tools as soon as the page gets there.
+    var onYouTube = false
+
+    func handleYouTube(_ body: [String: Any]) {
+        switch body["type"] as? String {
+        case "segments":
+            guard let id = body["videoID"] as? String, panel?.settings.ytSkipSponsors == true else { return }
+            YouTubeFocus.segments(for: id) { [weak self] segs in
+                guard let self, !segs.isEmpty,
+                      let data = try? JSONSerialization.data(withJSONObject: [id, segs]),
+                      let args = String(data: data, encoding: .utf8) else { return }
+                self.webView.evaluateJavaScript("window.__panelsYT && window.__panelsYT.setSegments.apply(null, \(args))",
+                                                in: nil, in: .defaultClient, completionHandler: nil)
+            }
+        case "skipped":
+            Workspace.shared.showToast(YouTubeFocus.label(for: body["category"] as? String ?? ""))
+        case "time":
+            guard let id = body["videoID"] as? String, let t = body["t"] as? Int else { return }
+            let d = body["d"] as? Int ?? 0
+            // near the end counts as finished: start over next time
+            let value = d > 0 && t > d - 15 ? nil : "\(id)@\(t)"
+            if panel?.videoResume != value { panel?.videoResume = value }
+        default: break
+        }
+    }
 
     // MARK: popups
 
@@ -674,6 +725,12 @@ struct AddressBar: View {
                 .overlay(Capsule().strokeBorder(focused ? accent.opacity(0.7) : .clear, lineWidth: 1))
                 .animation(.snappy(duration: 0.18), value: focused)
 
+                if controller.onYouTube {
+                    IconButton(symbol: panel.settings.ytVideoOnly ? "play.rectangle.fill" : "play.rectangle",
+                               help: panel.settings.ytVideoOnly ? "Show all of YouTube" : "Video only: hide everything but the video",
+                               size: 11.5, box: 24) { panel.settings.ytVideoOnly.toggle() }
+                    .tip(.youtube, anchor: panel.id.uuidString)
+                }
                 IconMenu(symbol: "ellipsis", help: "More", size: 12, box: 24) {
                     Button { if let u = URL(string: panel.url) { NSWorkspace.shared.open(u) } } label: {
                         Label("Open in Browser", systemImage: "safari")
@@ -688,6 +745,12 @@ struct AddressBar: View {
                     Toggle(isOn: $panel.settings.blockTrackers) { Label("Block Trackers", systemImage: "shield") }
                     Toggle(isOn: $panel.settings.mobileUA) { Label("Mobile Layout", systemImage: "iphone") }
                     Toggle(isOn: $panel.settings.appMode) { Label("App Mode", systemImage: "macwindow") }
+                    if controller.onYouTube {
+                        Divider()
+                        Toggle(isOn: $panel.settings.ytVideoOnly) { Label("Video Only", systemImage: "play.rectangle") }
+                        Toggle(isOn: $panel.settings.ytBlockAds) { Label("Skip YouTube Ads", systemImage: "forward.end") }
+                        Toggle(isOn: $panel.settings.ytSkipSponsors) { Label("Skip Sponsors", systemImage: "scissors") }
+                    }
                     Divider()
                     Button {
                         let s = SiteLibrary.shared.saveSite(from: panel)
