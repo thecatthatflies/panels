@@ -99,6 +99,7 @@ enum SelfTest {
         await testTimer()
         await testTerminal()
         await testWeb()
+        await testWebPersistence()
         testEditor()
         testIncrementalStyling()
         await testSound()
@@ -541,6 +542,58 @@ enum SelfTest {
             }
         }
         log("INFO  passkey probe: \(probe)")
+        Runtime.shared.release(panel.id)
+    }
+
+    /// A web panel keeps its live page (scripts, audio, video position) whatever happens around it: switching
+    /// workspaces, closing it and undoing, popping it out and docking it back.
+    @MainActor
+    private static func testWebPersistence() async {
+        let home = Workspace.shared.activeSpaceID
+        guard let panel = Workspace.shared.addPanel(.web) else { check("web persistence: panel added", false); return }
+        let wc = Runtime.shared.web(for: panel)
+        let view = wc.webView
+        func js(_ s: String) async -> String {
+            await withCheckedContinuation { cont in
+                wc.webView.evaluateJavaScript(s) { r, e in cont.resume(returning: r.map { "\($0)" } ?? "error \(String(describing: e))") }
+            }
+        }
+        wc.webView.loadHTMLString("<html><body>live</body></html>", baseURL: URL(string: "https://example.com"))
+        _ = await waitUntil(8) { !wc.webView.isLoading }
+        // silent audio graph, so the test hears nothing but WebKit still treats the page as playing
+        _ = await js("window.marker='alive'; window.n=0; setInterval(function(){window.n++}, 50); window.ac=new AudioContext(); var o=ac.createOscillator(); var g=ac.createGain(); g.gain.value=0; o.connect(g); g.connect(ac.destination); o.start(); 1")
+        await sleep(0.5)
+
+        Workspace.shared.newSpace()
+        let n0 = Int(await js("window.n")) ?? -1
+        await sleep(1.5)
+        let n1 = Int(await js("window.n")) ?? -1
+        let audio = await js("window.ac.state")
+        let alive = await js("window.marker")
+        // hidden pages run timers about once a second (WebKit throttling); what matters is no reload and audio on
+        check("web page keeps running on another workspace", alive == "alive" && n1 > n0 && audio == "running", "ticks \(n1 - n0) audio \(audio) \(alive)")
+        let extra = Workspace.shared.activeSpaceID
+        Workspace.shared.selectSpace(home)
+        Workspace.shared.closeSpace(extra)
+        await sleep(0.4)
+        check("web view is the same one after coming back", Runtime.shared.web(for: panel).webView === view && view.window != nil)
+
+        Workspace.shared.close(panel.id)
+        await sleep(0.3)
+        Workspace.shared.reopenLast()
+        await sleep(0.6)
+        let reopened = Workspace.shared.space.panels.first { $0.id == panel.id }
+        let marker = reopened == nil ? "gone" : await js("window.marker")
+        check("closing a web panel and undoing keeps the live page", reopened != nil && Runtime.shared.web(for: panel).webView === view && marker == "alive", marker)
+
+        Workspace.shared.popOut(panel.id)
+        await sleep(0.5)
+        Workspace.shared.dock(panel.id)
+        await sleep(0.5)
+        let docked = await js("window.marker")
+        check("popping out and docking keeps the live page", Runtime.shared.web(for: panel).webView === view && docked == "alive", docked)
+        _ = await js("window.ac.close(); 1")
+        Workspace.shared.close(panel.id)
         Runtime.shared.release(panel.id)
     }
 
