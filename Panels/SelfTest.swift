@@ -100,6 +100,8 @@ enum SelfTest {
         await testTerminal()
         await testWeb()
         await testWebPersistence()
+        await testYouTube()
+        if ProcessInfo.processInfo.environment["PANELS_SELFTEST_LIVE"] == "1" { await testYouTubeLive() }
         testEditor()
         testIncrementalStyling()
         await testSound()
@@ -598,6 +600,108 @@ enum SelfTest {
     }
 
     @MainActor
+    private static func testYouTube() async {
+        check("youtube video ids", YouTubeFocus.videoID(from: URL(string: "https://www.youtube.com/watch?v=abc123&t=4")) == "abc123"
+              && YouTubeFocus.videoID(from: URL(string: "https://youtu.be/xyz789")) == "xyz789"
+              && YouTubeFocus.videoID(from: URL(string: "https://www.youtube.com/shorts/sh0rt")) == "sh0rt"
+              && YouTubeFocus.videoID(from: URL(string: "https://example.com/watch?v=abc")) == nil)
+        let resumed = YouTubeFocus.resumeURL("https://www.youtube.com/watch?v=abc123&t=4", resume: "abc123@95")
+        check("youtube resumes where you left off", resumed.contains("v=abc123") && resumed.contains("t=95s") && !resumed.contains("t=4&"), resumed)
+        check("resume ignores another video", YouTubeFocus.resumeURL("https://www.youtube.com/watch?v=abc123", resume: "other@95") == "https://www.youtube.com/watch?v=abc123")
+        let sample = #"[{"videoID":"abc123","segments":[{"category":"sponsor","actionType":"skip","segment":[10.5,40]},{"category":"poi_highlight","actionType":"poi","segment":[5,5]}]},{"videoID":"zzz","segments":[{"category":"sponsor","actionType":"skip","segment":[1,2]}]}]"#
+        let segs = YouTubeFocus.parseSegments(Data(sample.utf8), videoID: "abc123")
+        check("sponsorblock answer keeps only this video's skip segments", segs.count == 1 && (segs.first?[1] as? Double) == 40, "\(segs)")
+
+        var st = PanelSettings()
+        st.ytVideoOnly = true; st.ytBlockAds = false
+        let round = (try? JSONDecoder().decode(PanelSettings.self, from: JSONEncoder().encode(st)))
+        check("youtube settings are saved", round?.ytVideoOnly == true && round?.ytBlockAds == false && round?.ytSkipSponsors == true)
+        let p = Panel(kind: .web, url: "https://www.youtube.com/watch?v=abc123")
+        p.videoResume = "abc123@200"
+        let back = try? JSONDecoder().decode(Panel.self, from: JSONEncoder().encode(p))
+        check("video resume point is saved", back?.videoResume == "abc123@200")
+
+        // the page script on a stand-in YouTube page (no network): ads hidden and muted, video only layout
+        var s = PanelSettings()
+        s.ytSkipSponsors = false; s.ytVideoOnly = true; s.ytBlockAds = true
+        let panel = Panel(kind: .web, settings: s)
+        let wc = Runtime.shared.web(for: panel)
+        func js(_ code: String) async -> String {
+            await withCheckedContinuation { cont in
+                wc.webView.evaluateJavaScript(code, in: nil, in: .defaultClient) { r in
+                    switch r { case .success(let v): cont.resume(returning: "\(v)"); case .failure(let e): cont.resume(returning: "error \(e)") }
+                }
+            }
+        }
+        wc.webView.loadHTMLString("""
+            <html><body><div id="masthead-container">top</div><div id="player-ads">ad</div>
+            <div id="movie_player" class="ad-showing"><video></video></div><div id="secondary">related</div></body></html>
+            """, baseURL: URL(string: "https://www.youtube.com/watch?v=abc123"))
+        _ = await waitUntil(8) { !wc.webView.isLoading }
+        await sleep(0.8)
+        let state = await js("[getComputedStyle(document.getElementById('player-ads')).display, document.querySelector('video').muted, document.documentElement.hasAttribute('data-panels-watch'), getComputedStyle(document.getElementById('secondary')).display].join(',')")
+        check("youtube ads are hidden and muted, video only hides the rest", state == "none,true,true,none", state)
+        _ = await js("document.getElementById('movie_player').classList.remove('ad-showing'); 1")
+        await sleep(0.6)
+        let after = await js("String(document.querySelector('video').muted)")
+        check("sound comes back after the ad", after == "false", after)
+        s.ytVideoOnly = false
+        wc.apply(settings: s)
+        await sleep(0.6)
+        let off = await js("String(document.documentElement.hasAttribute('data-panels-watch'))")
+        check("turning video only off restores the page", off == "false", off)
+        let other = Panel(kind: .web)
+        let wc2 = Runtime.shared.web(for: other)
+        wc2.webView.loadHTMLString("<html><body><div id='player-ads'>x</div></body></html>", baseURL: URL(string: "https://example.com"))
+        _ = await waitUntil(8) { !wc2.webView.isLoading }
+        await sleep(0.4)
+        let untouched: String = await withCheckedContinuation { cont in
+            wc2.webView.evaluateJavaScript("getComputedStyle(document.getElementById('player-ads')).display") { r, _ in cont.resume(returning: "\(r ?? "nil")") }
+        }
+        check("youtube tools leave other sites alone", untouched != "none", untouched)
+        Runtime.shared.release(panel.id); Runtime.shared.release(other.id)
+    }
+
+    /// Opt in (PANELS_SELFTEST_LIVE=1, needs the internet): a real YouTube video with SponsorBlock segments, muted,
+    /// must get the tools and its segments.
+    @MainActor
+    private static func testYouTubeLive() async {
+        // any video sharing a hash prefix with segments will do; ask SponsorBlock for one
+        var pick: (String, Double, Double)?
+        for prefix in ["a1b2", "0000", "ffff", "1234"] where pick == nil {
+            guard let url = URL(string: "https://sponsor.ajay.app/api/skipSegments/\(prefix)?categories=[\"sponsor\"]"),
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { continue }
+            for e in list {
+                guard let id = e["videoID"] as? String, let first = YouTubeFocus.parseSegments(data, videoID: id).first,
+                      let a = first[0] as? Double, let b = first[1] as? Double, a > 5, b - a > 8 else { continue }
+                pick = (id, a, b); break
+            }
+        }
+        guard let (id, start, end) = pick else { check("live: found a video with sponsor segments", false); return }
+        let panel = Panel(kind: .web, url: "https://www.youtube.com/watch?v=\(id)")
+        let wc = Runtime.shared.web(for: panel)
+        func js(_ code: String) async -> String {
+            await withCheckedContinuation { cont in
+                wc.webView.evaluateJavaScript(code, in: nil, in: .defaultClient) { r in
+                    switch r { case .success(let v): cont.resume(returning: "\(v)"); case .failure(let e): cont.resume(returning: "error \(e)") }
+                }
+            }
+        }
+        _ = await waitUntil(20) { !wc.webView.isLoading }
+        // test runs never play media (it would be heard), so check the parts that do not need playback:
+        // the tools run on the real page and SponsorBlock's segments for this video arrive
+        var count = ""
+        _ = await waitUntil(25) {
+            Task { count = await js("window.__panelsYT ? String(window.__panelsYT.segmentCount()) : 'no script'") }
+            return (Int(count) ?? 0) > 0
+        }
+        check("live: real YouTube page gets the tools and this video's sponsor segments", (Int(count) ?? 0) > 0,
+              "video \(id) segment \(start)-\(end) loaded \(count)")
+        Runtime.shared.release(panel.id)
+    }
+
+    @MainActor
     private static func testEditor() {
         let panel = Panel(kind: .note, text: "See [[Welcome]] and **bold** text\n- [ ] task\n\nnext\n")
         let host = Runtime.shared.noteHost(for: panel)
@@ -1032,6 +1136,16 @@ enum SelfTest {
     @MainActor
     private static func testOnboarding() {
         check("onboarding stays closed during the self test", !Onboarding.shouldShow && !Workspace.shared.onboardingOpen)
+        let tips = Tips.shared
+        tips.register(.addPanel, anchor: "selftest")
+        tips.schedule(after: 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        check("first time tips never show in test runs", !tips.isShowing(.addPanel, anchor: "selftest"))
+        tips.dismiss(.addPanel)
+        check("a dismissed tip is remembered", (UserDefaults.standard.stringArray(forKey: "tipsSeen") ?? []).contains("addPanel"))
+        tips.showAgain()
+        check("show tips again forgets dismissed tips", (UserDefaults.standard.stringArray(forKey: "tipsSeen") ?? []).isEmpty)
+        tips.unregister(.addPanel, anchor: "selftest")
         let ids = TemplateStore.builtins.map(\.id)
         check("builtin templates have stable ids", ids == TemplateStore.builtins.map(\.id) && Set(ids).count == ids.count)
         let before = Workspace.shared.spaces.count
