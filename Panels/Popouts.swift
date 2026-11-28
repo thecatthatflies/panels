@@ -177,7 +177,13 @@ final class PopoutManager {
         win.contentView = host
         apply(po, to: win)
         windows[panel.id] = win
-        win.makeKeyAndOrderFront(nil)
+        if TestMode.active {
+            // test runs pop out real panels ("PopMe" tasks, web pages); they must never reach the owner's screen
+            TestMode.hide(win)
+            win.orderBack(nil)
+        } else {
+            win.makeKeyAndOrderFront(nil)
+        }
 
         let nc = NotificationCenter.default
         let update: (Notification) -> Void = { [weak win] _ in
@@ -193,7 +199,7 @@ final class PopoutManager {
     }
 
     func apply(_ po: Popout, to win: PopoutWindow) {
-        win.level = po.pinned ? .floating : .normal
+        win.level = po.pinned && !TestMode.active ? .floating : .normal
         if po.pinned { win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary] }
         else { win.collectionBehavior = [.fullScreenAuxiliary] }
     }
