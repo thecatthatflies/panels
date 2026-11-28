@@ -144,6 +144,8 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
         config.preferences.isElementFullscreenEnabled = true
         // Standard popup blocking: a page can only open a window from a click or key press, never on its own.
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // Test and benchmark runs load the owner's real workspace copy; never let a video autoplay out loud.
+        if TestMode.active { config.mediaTypesRequiringUserActionForPlayback = .all }
         webView = PanelWebView(frame: .zero, configuration: config)
         super.init()
 
@@ -177,9 +179,11 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
             webView.pageZoom = CGFloat(settings.zoom)
             if let host = webView.url?.host { SiteZoom.shared.remember(host: host, zoom: settings.zoom) }
         }
-        let ua: String? = settings.mobileUA ? Self.mobileUA : nil
-        if webView.customUserAgent != ua {
-            webView.customUserAgent = ua
+        // WKWebView reports no custom agent as "" rather than nil. Comparing against nil made every SwiftUI
+        // update (focus, resize, workspace switch, a timer tick nearby) reload the page, so compare as strings.
+        let ua = settings.mobileUA ? Self.mobileUA : ""
+        if (webView.customUserAgent ?? "") != ua {
+            webView.customUserAgent = ua.isEmpty ? nil : ua
             if webView.url != nil { webView.reload() }
         }
         applyTweaks(settings: settings)
