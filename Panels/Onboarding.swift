@@ -4,11 +4,12 @@ import AppKit
 /// First launch walkthrough. Three short steps, skippable at any point. Shown once per `version`
 /// (bump it to show a new walkthrough after a big change). "Show Welcome Again" in the Help menu reopens it.
 enum Onboarding {
-    static let version = 1
+    /// 2: the last step teaches how panels work and points at the first time tips.
+    static let version = 2
     private static let key = "onboardingVersion"
 
     static var shouldShow: Bool {
-        if SelfTest.enabled || SnapshotTool.directory != nil { return false }
+        if TestMode.active { return false }
         return UserDefaults.standard.integer(forKey: key) < version
     }
 
@@ -169,9 +170,24 @@ struct OnboardingView: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
+    private func row(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(theme.accentC).frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Typo.ui(13, bold: true)).foregroundStyle(theme.textC)
+                Text(detail).font(Typo.ui(12)).foregroundStyle(theme.mutedC).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     private var extrasStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            heading("A few extras", "Everything here is optional and lives in Settings later.")
+        VStack(alignment: .leading, spacing: 12) {
+            heading("How it works", "Small tips will point things out the first time you see them.")
+            row("plus.square.on.square", "Add panels", "The + button in the top bar, or Cmd N for a note.")
+            row("hand.draw", "Move them", "Drag a panel by its header onto another one to dock it there.")
+            row("rectangle.3.group", "Tile or place by hand", "Tile arranges panels for you. Manual lets you drag the dividers.")
+            row("scope", "Lock in", "Cmd Shift L hides everything but your panels and the timer.")
+            row("command", "Find anything", "Cmd K opens panels, workspaces, layouts and themes.")
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sound").font(Typo.ui(13, bold: true)).foregroundStyle(theme.textC)
@@ -180,22 +196,7 @@ struct OnboardingView: View {
                 Spacer()
                 Toggle("Sound", isOn: $sound).labelsHidden().toggleStyle(.switch).tint(theme.accentC)
             }
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "mic").font(.system(size: 14)).foregroundStyle(theme.faintC).frame(width: 18)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Dictation").font(Typo.ui(13, bold: true)).foregroundStyle(theme.textC)
-                    Text("Press Cmd Shift M in a note or terminal. macOS asks for the microphone and speech recognition then, not now.")
-                        .font(Typo.ui(12)).foregroundStyle(theme.mutedC).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "command").font(.system(size: 14)).foregroundStyle(theme.faintC).frame(width: 18)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Command palette").font(Typo.ui(13, bold: true)).foregroundStyle(theme.textC)
-                    Text("Press Cmd K any time to add panels, switch layouts and change themes.")
-                        .font(Typo.ui(12)).foregroundStyle(theme.mutedC).fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            .padding(.top, 2)
         }
     }
 
