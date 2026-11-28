@@ -211,6 +211,7 @@ struct OnboardingView: View {
             }
         }
         withAnimation(.snappy(duration: 0.22)) { ws.onboardingOpen = false }
+        Tips.shared.schedule()
     }
 }
 

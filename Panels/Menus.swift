@@ -19,6 +19,7 @@ struct PanelsCommands: Commands {
 
         CommandGroup(after: .help) {
             Button("Show Welcome Again") { ws.onboardingOpen = true }
+            Button("Show Tips Again") { Tips.shared.showAgain() }
             Divider()
             Button("Support Panels...") { AboutLinks.open(AboutLinks.support) }
             Button("Visit aiyan.tech") { AboutLinks.open(AboutLinks.portfolio) }

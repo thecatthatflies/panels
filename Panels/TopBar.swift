@@ -202,6 +202,7 @@ struct TopBar: View {
                 Divider()
                 Button { ws.equalize() } label: { Label("Even Out Sizes", systemImage: "equal.square") }
             }
+            .tip(.layouts)
 
             IconMenu(symbol: "plus.square.on.square", help: "Add a panel") {
                 ForEach(PanelKind.allCases) { kind in
@@ -216,6 +217,7 @@ struct TopBar: View {
                     Button("Manage Sites...") { SettingsRouter.shared.show(.sites) }
                 }
             }
+            .tip(.addPanel)
 
             IconMenu(symbol: "circle.lefthalf.filled", help: "Theme") {
                 Button { withAnimation(.snappy(duration: 0.3)) { appearance.select(themeID: "auto") } } label: {
@@ -238,6 +240,7 @@ struct TopBar: View {
             }
 
             IconButton(symbol: "scope", help: "Lock in (Cmd Shift L)", size: 12, box: 24) { ws.toggleFocusMode() }
+                .tip(.lockIn)
 
             Button { ws.paletteOpen = true } label: {
                 HStack(spacing: 7) {
@@ -252,6 +255,7 @@ struct TopBar: View {
             }
             .buttonStyle(PressStyle())
             .padding(.leading, 4)
+            .tip(.palette)
         }
         .padding(.horizontal, 5)
         .frame(height: 32)

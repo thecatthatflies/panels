@@ -277,6 +277,7 @@ struct PanelView: View {
                     .foregroundStyle(isFocused ? theme.textC : theme.mutedC)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .tip(.moveP, anchor: panel.id.uuidString, active: !locked)
             }
 
             Spacer(minLength: 8)
@@ -317,6 +318,7 @@ struct PanelView: View {
                 IconButton(symbol: "arrow.up.forward.square", help: "Pop out into its own window") {
                     ws.popOut(panel.id)
                 }
+                .tip(.popOut, anchor: panel.id.uuidString, active: showActions)
                 IconButton(symbol: "xmark", help: "Close panel (Cmd W)") {
                     ws.close(panel.id)
                 }
