@@ -100,7 +100,7 @@ extension Workspace {
         if let po = popout(for: panelID) { pushClosed(.popout(po)) }
         PopoutManager.shared.closeWindow(panelID)
         popouts.removeAll { $0.panel.id == panelID }
-        Runtime.shared.release(panelID)
+        Runtime.shared.park(panelID)
         Persistence.markDirty()
         Sound.play(.close)
     }

@@ -765,7 +765,7 @@ final class Workspace {
             if s.zoomedID == panelID { s.zoomedID = nil }
             retile(s, force: true)
         }
-        Runtime.shared.release(panelID)
+        Runtime.shared.park(panelID)
         Sound.play(.close)
         let remaining = s.panels
         if s.focusedID == panelID {
@@ -895,14 +895,29 @@ final class Workspace {
             spaces.remove(at: idx)
             if activeSpaceID == id { activeSpaceID = spaces[max(0, idx - 1)].id }
         }
-        removed.panels.forEach { Runtime.shared.release($0.id) }
+        removed.panels.forEach { Runtime.shared.park($0.id) }
         Persistence.markDirty()
         showToast("Closed \(removed.name). Cmd Shift T brings it back")
     }
 
+    /// Whether a panel is in any workspace or pop-out right now.
+    func isOpen(_ id: UUID) -> Bool {
+        spaces.contains { $0.root.leaf(for: id) != nil } || popouts.contains { $0.panel.id == id }
+    }
+
     func pushClosed(_ item: ClosedItem) {
         closedStack.append(item)
-        if closedStack.count > 20 { closedStack.removeFirst() }
+        if closedStack.count > 20 {
+            // past the undo limit: now its live pages can go
+            let evicted = closedStack.removeFirst()
+            let ids: [UUID]
+            switch evicted {
+            case .panel(let p, _, _, _): ids = [p.id]
+            case .space(let sp, _): ids = sp.panels.map(\.id)
+            case .popout(let po): ids = [po.panel.id]
+            }
+            for id in ids where !isOpen(id) { Runtime.shared.release(id) }
+        }
     }
 
     func selectSpace(_ id: UUID) {

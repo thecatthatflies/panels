@@ -58,6 +58,21 @@ final class Runtime {
         timers[id] = nil
     }
 
+    /// A closed web panel stays loaded (media paused) while it can still be brought back with undo, so
+    /// reopening it returns the same page, scroll and video position instead of a fresh load.
+    func park(_ id: UUID) {
+        if let w = webs[id] {
+            w.webView.evaluateJavaScript("document.querySelectorAll('video,audio').forEach(function(m){m.pause()})", completionHandler: nil)
+            let keep = w
+            terminals[id]?.terminate(); terminals[id] = nil
+            notes[id] = nil
+            timers[id]?.pause(); timers[id] = nil
+            webs[id] = keep
+        } else {
+            release(id)
+        }
+    }
+
     func releaseWeb(_ id: UUID) {
         webs[id]?.webView.stopLoading()
         webs[id] = nil
