@@ -442,8 +442,14 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     func makePopup(configuration: WKWebViewConfiguration) -> WKWebView? {
         var st = panel?.settings ?? PanelSettings()
         st.appMode = false
-        guard let popup = Workspace.shared.addPanel(.web, settings: st) else { return nil }
-        return Runtime.shared.web(for: popup, configuration: configuration).webView
+        // The controller must exist before the panel is laid out: the layout pass builds a web view for any panel
+        // without one, and handing WebKit that view instead of one built from `configuration` raises an
+        // exception that kills the app (the window.open crash in 1.0.1).
+        var made: WKWebView?
+        guard Workspace.shared.addPanel(.web, settings: st, prepare: { p in
+            made = Runtime.shared.web(for: p, configuration: configuration).webView
+        }) != nil else { return nil }
+        return made
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

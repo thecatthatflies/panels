@@ -657,10 +657,12 @@ final class Workspace {
 
     @discardableResult
     func addPanel(_ kind: PanelKind, url: String = "", title: String? = nil, text: String = "",
-                  settings: PanelSettings? = nil) -> Panel? {
+                  settings: PanelSettings? = nil, prepare: ((Panel) -> Void)? = nil) -> Panel? {
         let s = space
         let panel = Panel(kind: kind, title: title, text: text, url: url, settings: settings ?? PanelSettings())
         if kind == .web && url.isEmpty { panel.url = "" }
+        // runs before the panel joins the layout, so live objects it creates win over the ones the views would make
+        prepare?(panel)
         withAnimation(Motion.layout) {
             if s.root.isEmpty {
                 s.root = Node(panel: panel)
