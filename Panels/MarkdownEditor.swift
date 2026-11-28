@@ -46,14 +46,42 @@ enum MarkdownStyler {
     private static let bareURL = try! NSRegularExpression(pattern: "https?://[^\\s)>\\]]+")
     private static let table = try! NSRegularExpression(pattern: "^\\s*\\|.*\\|\\s*$")
 
-    static func apply(to storage: NSTextStorage, style s: EditorStyle) {
-        let full = NSRange(location: 0, length: storage.length)
+    private static let fenceLine = try! NSRegularExpression(pattern: "^\\s*(```|~~~)", options: [.anchorsMatchLines])
+
+    /// Number of code fence lines. A change in this count can restyle everything after the edit.
+    static func fenceCount(_ string: String) -> Int {
+        guard string.contains("```") || string.contains("~~~") else { return 0 }
+        let ns = string as NSString
+        return fenceLine.numberOfMatches(in: string, range: NSRange(location: 0, length: ns.length))
+    }
+
+    /// Whether the text before `location` leaves an open code fence.
+    private static func fenceOpen(before location: Int, in string: NSString) -> Bool {
+        guard location > 0 else { return false }
+        let prefix = NSRange(location: 0, length: location)
+        guard string.range(of: "```", options: [], range: prefix).location != NSNotFound
+            || string.range(of: "~~~", options: [], range: prefix).location != NSNotFound else { return false }
+        return fenceLine.numberOfMatches(in: string as String, range: prefix) % 2 == 1
+    }
+
+    /// Styles the whole text, or only the full lines touched by `lines`. Restyling the whole note on every
+    /// keystroke cost about 70 ms per key in a 30k character note (it also threw away all text layout), so the
+    /// editor passes the edited range and only those lines are redone.
+    static func apply(to storage: NSTextStorage, style s: EditorStyle, lines: NSRange? = nil) {
         let string = storage.string as NSString
+        let full: NSRange
+        if let lines {
+            let loc = min(max(lines.location, 0), string.length)
+            let len = min(max(lines.length, 0), string.length - loc)
+            full = string.lineRange(for: NSRange(location: loc, length: len))
+        } else {
+            full = NSRange(location: 0, length: storage.length)
+        }
 
         storage.beginEditing()
         defer { storage.endEditing() }
         // Runs last (defers unwind in reverse), after every paragraph style has been set.
-        defer { applyAlignment(storage, s.align) }
+        defer { applyAlignment(storage, s.align, in: full) }
 
         let para = NSMutableParagraphStyle()
         para.lineHeightMultiple = s.lineHeight
@@ -73,10 +101,11 @@ enum MarkdownStyler {
         guard s.rich, full.length > 0 else { return }
 
         let mono = NSFont.monospacedSystemFont(ofSize: s.size * s.codeScale, weight: .regular)
-        var inFence = false
-        var location = 0
+        var inFence = fenceOpen(before: full.location, in: string)
+        var location = full.location
+        let end = NSMaxRange(full)
 
-        while location < string.length {
+        while location < end {
             let lineRange = string.lineRange(for: NSRange(location: location, length: 0))
             location = NSMaxRange(lineRange)
             var content = lineRange
@@ -178,9 +207,8 @@ enum MarkdownStyler {
         }
     }
 
-    private static func applyAlignment(_ storage: NSTextStorage, _ align: NSTextAlignment) {
-        let full = NSRange(location: 0, length: storage.length)
-        guard full.length > 0 else { return }
+    private static func applyAlignment(_ storage: NSTextStorage, _ align: NSTextAlignment, in full: NSRange) {
+        guard full.length > 0, NSMaxRange(full) <= storage.length else { return }
         var runs: [(NSRange, NSParagraphStyle)] = []
         storage.enumerateAttribute(.paragraphStyle, in: full, options: []) { v, r, _ in
             if let p = v as? NSParagraphStyle, p.alignment != align { runs.append((r, p)) }
@@ -850,6 +878,14 @@ final class NoteEditorHost: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     private var applying = false
     private var typewriter = false
     private var dimOthers = false
+    /// Fence line count at the last styling pass; when it changes the whole note is restyled.
+    private var fenceCount = -1
+
+    /// Restyles the whole note (style or text replaced).
+    private func restyleAll(_ storage: NSTextStorage, _ style: EditorStyle) {
+        fenceCount = MarkdownStyler.fenceCount(storage.string)
+        MarkdownStyler.apply(to: storage, style: style)
+    }
 
     init(panel: Panel) {
         self.panel = panel
@@ -964,7 +1000,12 @@ final class NoteEditorHost: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
             .backgroundColor: accent.withAlphaComponent(theme.isDark ? 0.30 : 0.24)
         ]
 
-        if style != lastStyle {
+        // The active line range changes with every keystroke; refreshActiveLines restyles just those lines,
+        // so it must not count as a style change here (that restyled the whole note on every key).
+        var comparable = style
+        comparable.activeLines = lastStyle?.activeLines
+        let styleChanged = comparable != lastStyle
+        if styleChanged {
             lastStyle = style
             textView.typingAttributes = [
                 .font: style.face.regular(style.size),
@@ -979,14 +1020,14 @@ final class NoteEditorHost: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
             ]
             if let storage = textView.textStorage {
                 let sel = textView.selectedRange()
-                MarkdownStyler.apply(to: storage, style: style)
+                restyleAll(storage, style)
                 textView.setSelectedRange(sel)
             }
         }
         scrollView.needsLayout = true
         textView.needsDisplay = true
         textView.updateCaret(animated: false)
-        if modeChanged || style != lastStyle { updateDim() }
+        if modeChanged || styleChanged { updateDim() }
         if modeChanged && typewriter { DispatchQueue.main.async { self.centerCaret(animated: false) } }
     }
 
@@ -1050,12 +1091,22 @@ final class NoteEditorHost: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
         guard var style = lastStyle, style.hideMarks else { return }
         let now = activeLineRange()
         guard now != style.activeLines else { return }
+        let old = style.activeLines
         style.activeLines = now
         lastStyle = style
         guard let storage = textView.textStorage else { return }
+        // only the lines leaving and entering the active range change
+        let len = storage.length
+        let touched = [old, now].compactMap { r -> NSRange? in
+            guard let r else { return nil }
+            let loc = min(r.location, len)
+            return NSRange(location: loc, length: min(r.length, len - loc))
+        }
+        guard let first = touched.first else { return }
+        let union = touched.dropFirst().reduce(first) { NSUnionRange($0, $1) }
         applying = true
         let sel = textView.selectedRange()
-        MarkdownStyler.apply(to: storage, style: style)
+        MarkdownStyler.apply(to: storage, style: style, lines: union)
         textView.setSelectedRange(sel)
         applying = false
     }
@@ -1074,7 +1125,7 @@ final class NoteEditorHost: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
         textView.string = text
         textView.setSelectedRange(NSRange(location: min(sel.location, (text as NSString).length), length: 0))
         applying = false
-        if let storage = textView.textStorage, let style = lastStyle { MarkdownStyler.apply(to: storage, style: style) }
+        if let storage = textView.textStorage, let style = lastStyle { restyleAll(storage, style) }
     }
 
     // MARK: delegates
@@ -1082,7 +1133,13 @@ final class NoteEditorHost: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters), let style = lastStyle else { return }
-        MarkdownStyler.apply(to: textStorage, style: style)
+        let fences = MarkdownStyler.fenceCount(textStorage.string)
+        if fences != fenceCount {
+            fenceCount = fences
+            MarkdownStyler.apply(to: textStorage, style: style)
+        } else {
+            MarkdownStyler.apply(to: textStorage, style: style, lines: editedRange)
+        }
     }
 
     func textDidChange(_ notification: Notification) {
