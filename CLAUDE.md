@@ -16,13 +16,19 @@ open build/Build/Products/Debug/Panels.app
 # release build (what CI ships). Project pins Release to -Osize: -O crashed swiftc (LLVM dominance error)
 xcodebuild -project Panels.xcodeproj -scheme Panels -configuration Release -derivedDataPath build MARKETING_VERSION=1.0.0 build
 
-# headless self test: 202 checks, prints PASS or FAIL lines, exits. Always use a scratch data dir.
+# headless self test: about 250 checks, prints PASS or FAIL lines, exits. Always use a scratch data dir.
 mkdir -p /tmp/panels-selftest-data && PANELS_SELFTEST=1 CFFIXED_USER_HOME=/tmp/panels-selftest-data PANELS_DATA_DIR=/tmp/panels-selftest-data PANELS_TIMER_SPEED=60 \
   PANELS_SELFTEST_LOG=/tmp/panels-selftest.log build/Build/Products/Debug/Panels.app/Contents/MacOS/Panels
 cat /tmp/panels-selftest.log   # last line is ALL PASSED or N FAILED
 
 # render every panel kind at small sizes to PNG (layout regression evidence), then quits
 PANELS_DATA_DIR=/tmp/panels-snap-data PANELS_SNAPSHOTS=/tmp/panels-snaps build/Build/Products/Debug/Panels.app/Contents/MacOS/Panels
+
+# opt in: also check YouTube sponsor skipping against the real site (needs the internet, plays muted)
+PANELS_SELFTEST_LIVE=1 ...same self test command...
+
+# main thread cost per keystroke, per resize step and idle, on a scratch COPY of a workspace (quits by itself)
+PANELS_BENCH=/tmp/bench.txt CFFIXED_USER_HOME=/tmp/bench-data PANELS_DATA_DIR=/tmp/bench-data build/Build/Products/Release/Panels.app/Contents/MacOS/Panels
 
 # same self test as a script (what CI runs): exits 1 on any FAIL, timeout or unfinished run
 scripts/selftest.sh build/Build/Products/Debug/Panels.app
@@ -35,7 +41,7 @@ python3 ml/gen_data.py && python3 ml/eval.py
 ```
 
 Environment variables (all test or developer hooks, never set in normal use):
-`PANELS_DATA_DIR` data folder override, `PANELS_SELFTEST=1`, `PANELS_SELFTEST_LOG`, `PANELS_TIMER_SPEED=N` (N times faster timer), `PANELS_SNAPSHOTS=dir`, `PANELS_DICTATION_FILE=audio` (stream a file instead of the microphone), `PANELS_UPDATE_FEED=url` (fake release feed), `PANELS_UPDATE_AUTOINSTALL=1` (install without clicking the pill).
+`PANELS_DATA_DIR` data folder override, `PANELS_SELFTEST=1`, `PANELS_SELFTEST_LOG`, `PANELS_TIMER_SPEED=N` (N times faster timer), `PANELS_SNAPSHOTS=dir`, `PANELS_DICTATION_FILE=audio` (stream a file instead of the microphone), `PANELS_UPDATE_FEED=url` (fake release feed), `PANELS_UPDATE_AUTOINSTALL=1` (install without clicking the pill), `PANELS_BENCH=file` (benchmark, see above), `PANELS_SELFTEST_LIVE=1` (network checks in the self test).
 
 ## Repo map (`Panels/`)
 
@@ -52,6 +58,9 @@ Environment variables (all test or developer hooks, never set in normal use):
 | `RootView.swift`, `TopBar.swift`, `LayoutViews.swift`, `PanelChrome.swift` | window shell, workspace tabs, split layout and dividers and drag/drop docking, panel frame + header + settings popover + `PanelBodyView` |
 | `NotePanel.swift`, `MarkdownEditor.swift`, `Writing.swift` | notes: preview renderer and parser, NSTextView editor with live styling, wiki links, snippets, outline, HTML/PDF export, find |
 | `TerminalEmulator.swift`, `TerminalView.swift` | from-scratch VT emulator, PTY controller, NSView renderer |
+| `YouTube.swift` | YouTube focus tools: ad skip and hide, SponsorBlock sponsor skip (hash prefix only), video only layout, resume position; one shared `YouTubeBridge` message handler routed by web view |
+| `Tips.swift` | first time tips (`Tip`, `Tips`, `.tip(...)` modifier): one native popover at a time, once each, never in test runs, Help > Show Tips Again |
+| `Bench.swift` | `PANELS_BENCH` developer benchmark |
 | `WebPanel.swift`, `WebSupport.swift`, `Sites.swift` | `WKWebView` controller (tweaks, app mode, isolated sessions, blockers), site library, settings router, site editor; WebSupport: downloads, site permissions, JS dialogs, download strip |
 | `TasksTimerPanels.swift` | tasks panel, `TimerModel` and the adaptive timer view |
 | `Theme.swift`, `ThemeStore.swift` | built-in themes, `Appearance`, density, custom theme store and editor |
@@ -98,10 +107,15 @@ Other folders: `docs/img/` (README images), `scripts/dmg/` (DMG background, volu
 - Settings/About windows restore old frames; `SettingsWindowSizer` enforces the size.
 - `NSOpenPanel` and `NSSavePanel` opened from Settings must be sheets on the front window (`beginSheetModal`), or Cancel closes Settings.
 - Debug builds are much slower than Release; judge speed on Release.
+- **`WKWebView.customUserAgent` reads back as `""`, not nil.** Comparing it with nil reloaded every web page on every SwiftUI update (each keystroke in a note, focus, workspace switch). This was the main source of lag until 1.0.2. Compare as strings.
+- **Popups (window.open, target=_blank)**: the web view returned to WebKit must be built from its configuration, and must exist before the new panel is laid out (`addPanel(prepare:)`), or WebKit raises and the app dies.
+- **Note styling is incremental**: `MarkdownStyler.apply(lines:)` restyles only edited lines; a change in the number of code fence lines triggers a full pass. The self test compares incremental against full styling.
+- **Closed web panels are parked, not released** (`Runtime.park`): they stay loaded (media paused) while the undo stack holds them, so Cmd Shift T returns the same page.
+- **Window size has one owner**: RootView's frame is flexible (`minWidth: 760, maxWidth: .infinity`) so SwiftUI never resizes the window from panel minimums; `ensureWindowFits` sets the AppKit minimum, capped at the window's screen. Two owners looped until AppKit aborted.
 
 ## Testing
 
-- **Test runs must never touch the owner's machine state.** `TestMode.active` (self test or snapshots) silences all sound, hides the window (alpha 0, accessory activation policy) and stops `soundPrefs` being read or written. The self test script also sets `CFFIXED_USER_HOME` so UserDefaults go to the scratch folder. A past bug: the self test ran real timers at 60x through the owner's real sound settings, so they heard timer chimes (1 or 3, pitch varying) and saw the window flash at every test run, and it overwrote their sound preferences.
+- **Test runs must never touch the owner's machine state.** `TestMode.active` (self test, snapshots or bench) silences all sound, blocks media autoplay in web views, hides every window (`TestMode.hideAllWindows`, pop-outs included: the self test's "PopMe" tasks pop-out and web pop-outs used to float over the owner's screen) (alpha 0, accessory activation policy) and stops `soundPrefs` being read or written. The self test script also sets `CFFIXED_USER_HOME` so UserDefaults go to the scratch folder. A past bug: the self test ran real timers at 60x through the owner's real sound settings, so they heard timer chimes (1 or 3, pitch varying) and saw the window flash at every test run, and it overwrote their sound preferences.
 
 - Before saying anything works: build, run the headless self test, and for UI changes look at it (screenshot or snapshot sheet). Add a check to `SelfTest.swift` for every bug you fix.
 - **Never delete `~/Library/Application Support/Panels`.** Use `PANELS_DATA_DIR` for any experiment. (Past sessions wiped it repeatedly.)
