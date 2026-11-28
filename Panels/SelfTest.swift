@@ -100,6 +100,7 @@ enum SelfTest {
         await testTerminal()
         await testWeb()
         testEditor()
+        testIncrementalStyling()
         await testSound()
         testSettingsCodable()
         testDataSafety()
@@ -486,6 +487,20 @@ enum SelfTest {
             Runtime.shared.release(pp.id)
         }
 
+        // a real window.open from the page (evaluateJavaScript counts as a user gesture). WebKit raises an
+        // exception, which kills the app, if the returned view was not built from its configuration.
+        wc.webView.loadHTMLString("<html><body>opener</body></html>", baseURL: URL(string: "https://example.com"))
+        _ = await waitUntil(8) { !wc.webView.isLoading }
+        let beforeReal = Set(Workspace.shared.space.panels.map(\.id))
+        _ = await js("(function(){ var w = window.open('about:blank'); return w ? 'opened' : 'blocked'; })()")
+        _ = await waitUntil(3) { Workspace.shared.space.panels.contains { !beforeReal.contains($0.id) } }
+        let realPopup = Workspace.shared.space.panels.first { !beforeReal.contains($0.id) }
+        check("window.open from a page opens a web panel without crashing", realPopup?.kind == .web)
+        if let rp = realPopup {
+            Workspace.shared.close(rp.id)
+            Runtime.shared.release(rp.id)
+        }
+
         // downloads go to the download folder with unique names
         let dlDir = FileManager.default.temporaryDirectory.appendingPathComponent("panels-dl-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dlDir, withIntermediateDirectories: true)
@@ -574,6 +589,72 @@ enum SelfTest {
         h2.textView.insertText("# My Heading\n", replacementRange: NSRange(location: NSNotFound, length: 0))
         check("note takes its first heading as the title", p2.title == "My Heading", p2.title)
         Runtime.shared.release(panel.id); Runtime.shared.release(p2.id)
+    }
+
+    /// Typing restyles only the edited lines. The result must match a full restyle, also when an edit opens or
+    /// closes a code fence (that changes every line after it), and with markdown symbols hidden off the caret line.
+    @MainActor
+    private static func testIncrementalStyling() {
+        func same(_ host: NoteEditorHost, _ st: PanelSettings, _ label: String) {
+            guard let storage = host.textView.textStorage, let style = host.lastStyle else { check(label, false, "no storage"); return }
+            let copy = NSTextStorage(attributedString: storage)
+            MarkdownStyler.apply(to: copy, style: style)
+            // TextKit evens out paragraph styles per paragraph before drawing; compare what is drawn
+            let all = NSRange(location: 0, length: storage.length)
+            copy.fixAttributes(in: all)
+            storage.fixAttributes(in: all)
+            var detail = ""
+            if !copy.isEqual(to: storage) {
+                var i = 0
+                while i < storage.length {
+                    var r1 = NSRange(), r2 = NSRange()
+                    let a = storage.attributes(at: i, effectiveRange: &r1), b = copy.attributes(at: i, effectiveRange: &r2)
+                    if !(a as NSDictionary).isEqual(to: b) {
+                        let keys = Set(a.keys).union(b.keys).filter { !((a[$0] as AnyObject?)?.isEqual(b[$0]) ?? (b[$0] == nil)) }
+                        let line = (storage.string as NSString).substring(with: (storage.string as NSString).lineRange(for: NSRange(location: i, length: 0)))
+                        detail = "at \(i) keys \(keys.map(\.rawValue)) line '\(line.trimmingCharacters(in: .newlines))'"
+                        break
+                    }
+                    i = min(NSMaxRange(r1), NSMaxRange(r2))
+                }
+            }
+            check(label, copy.isEqual(to: storage), detail)
+        }
+        let seed = "# Title\n\nSome **bold** and *it* text with `code` and [a link](https://x.y)\n- [ ] task\n\n```\nlet a = 1\n```\n\n> quote\nlast line\n"
+        let panel = Panel(kind: .note, text: String(repeating: seed, count: 4))
+        var st = panel.settings
+        st.hideMarks = false
+        let host = Runtime.shared.noteHost(for: panel)
+        host.apply(settings: st, theme: .granite)
+        let tv = host.textView
+        func type(_ text: String, at loc: Int) {
+            tv.setSelectedRange(NSRange(location: loc, length: 0))
+            tv.insertText(text, replacementRange: tv.selectedRange())
+        }
+        type("more **words** here", at: (tv.string as NSString).range(of: "with").location)
+        same(host, st, "typing inside a line styles like a full pass")
+        type("\n```\n", at: (tv.string as NSString).range(of: "> quote").location)
+        same(host, st, "opening a code fence restyles the lines after it")
+        let fenceAt = (tv.string as NSString).range(of: "\n```\n> quote")
+        tv.setSelectedRange(NSRange(location: fenceAt.location, length: 4))
+        tv.insertText("", replacementRange: tv.selectedRange())
+        same(host, st, "removing a code fence restyles the lines after it")
+        tv.setSelectedRange(NSRange(location: 3, length: 20))
+        tv.insertText("pasted\nover\nlines", replacementRange: tv.selectedRange())
+        same(host, st, "replacing a selection across lines styles like a full pass")
+
+        st.hideMarks = true
+        host.apply(settings: st, theme: .granite)
+        let boldMark = (tv.string as NSString).range(of: "**bold**", options: .backwards).location
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.setSelectedRange(NSRange(location: boldMark + 3, length: 0))
+        type("x", at: boldMark + 3)
+        let shown = (tv.textStorage?.attribute(.font, at: boldMark, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        let hidden = (tv.textStorage?.attribute(.font, at: boldMark, effectiveRange: nil) as? NSFont)?.pointSize ?? 99
+        check("hidden symbols show on the caret line and hide after it leaves", shown > 4 && hidden < 1, "shown \(shown) hidden \(hidden)")
+        same(host, st, "hidden symbols style like a full pass after moving the caret")
+        Runtime.shared.release(panel.id)
     }
 
     @MainActor
